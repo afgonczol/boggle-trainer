@@ -10,7 +10,7 @@ const allWords = new Set(read('enable1.txt').map(w => w.trim().toLowerCase()).fi
 fs.writeFileSync(__dirname + '/words.js', 'window.WORDS="' + words.join(' ') + '";\n');
 
 // inflected -> best lemma that is itself in the dictionary (longest shared prefix, then shortest)
-const BLOCK = new Set(['number', 'liver']);   // known-bad pairs in the lemma list (number<-numb, liver<-live)
+const BLOCK = new Set(['number', 'liver', 'feed']);   // known-bad pairs in the lemma list (number<-numb, liver<-live, feed<-fee)
 const lemmas = new Map(), forms = new Map();   // forms: lemma -> all inflected forms listed
 const common = (a, b) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i; };
 for (const line of read('lemmatization-en.txt')) {
