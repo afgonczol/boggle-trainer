@@ -82,6 +82,7 @@ async function fetchDef(w) {
   defCache[w] = res; store.set('defs', defCache);
   return res;
 }
+function closeDef() { const box = $('#defBox'); if (box) box.hidden = true; }
 async function showDef(w) {
   let box = $('#defBox');
   if (!box) { box = document.createElement('div'); box.id = 'defBox'; document.body.appendChild(box); }
@@ -183,9 +184,11 @@ function famMissRate(root, fams) {
   for (const w of g) { const e = stats[w]; if (e) { s += e[0]; m += e[2]; } }
   return s ? m / s : 0;
 }
+// Words with history that are still valid. A word marked "Netflix rejects it" keeps its history (in case you undo that) but is not taught.
+const trackedWords = () => Object.keys(stats).filter(w => dict.has(w));
 function groupFamilies() {
   const fams = new Map();
-  for (const w in stats) { const r = family(w).root; if (!fams.has(r)) fams.set(r, []); fams.get(r).push(w); }
+  for (const w of trackedWords()) { const r = family(w).root; if (!fams.has(r)) fams.set(r, []); fams.get(r).push(w); }
   return fams;
 }
 // Learning a word also unlocks its relatives (bake -> bakes, baked, baking, baker), so bigger families rank higher.
@@ -200,7 +203,7 @@ function priority(w) {
 
 // ---------- rejected swipes ----------
 function addReject(w) {
-  if (G.practice) return;
+  if (unsaved()) return;
   const r = rejects[w] || (rejects[w] = [0, 0]);
   r[0]++; r[1] = Date.now();
   G.rej.set(w, (G.rej.get(w) || 0) + 1);
@@ -233,6 +236,9 @@ function record(size, solutions, foundSet, meta) {
 
 // ---------- game ----------
 let G = null;
+// Read live rather than fixed at the start, so the Practice toggle applies to the game in progress.
+// Replays never count: the answers were just on screen, so finding them says nothing about what you know.
+const unsaved = () => practice || G.replay;
 const sizeFont = n => ({ 4: '2.4rem', 5: '2rem', 6: '1.6rem' }[n]);
 
 function pickSmartBoard(n, minLen) {
@@ -247,19 +253,21 @@ function pickSmartBoard(n, minLen) {
   return best;
 }
 
+const cellsHtml = tiles => tiles.map(t => `<div class="cell"><span>${t === 'qu' ? 'Qu' : t}</span></div>`).join('');
 function renderBoard(tiles, n) {
   const b = $('#board');
   b.style.gridTemplateColumns = `repeat(${n},1fr)`;
   b.style.fontSize = sizeFont(n);
-  b.innerHTML = tiles.map(t => `<div class="cell">${t === 'qu' ? 'Qu' : t}</div>`).join('');
+  b.innerHTML = cellsHtml(tiles);
 }
 
-function startGame(tiles) {
-  const n = settings.size;
+function startGame(tiles, replay) {
+  const n = replay ? G.n : settings.size;
   tiles = tiles || (settings.smart ? pickSmartBoard(n, settings.min) : richBoard(n));
   const paths = new Map();
-  G = { n, tiles, paths, practice, rej: new Map(), solutions: solve(tiles, n, settings.min, paths), found: new Set(), score: 0, path: [], dur: settings.time, end: Date.now() + settings.time * 1000, over: false };
-  $('#setup').hidden = true; $('#results').hidden = true; $('#game').hidden = false;
+  G = { n, min: settings.min, tiles, paths, replay: !!replay, rej: new Map(), solutions: solve(tiles, n, settings.min, paths), found: new Set(), score: 0, path: [], dur: settings.time, end: Date.now() + settings.time * 1000, over: false };
+  $('#setup').hidden = true; $('#results').hidden = true; $('#howto').hidden = true; $('#game').hidden = false;
+  closeDef(); clearCurrent();
   renderBoard(tiles, n);
   $('#foundList').innerHTML = '';
   updateHud();
@@ -271,7 +279,8 @@ function startGame(tiles) {
 function tick() {
   if (!G || G.over) return;
   const left = Math.max(0, G.end - Date.now());
-  $('#hudTime').textContent = Math.floor(left / 60000) + ':' + String(Math.ceil(left / 1000) % 60).padStart(2, '0');
+  const secs = Math.ceil(left / 1000);
+  $('#hudTime').textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
   $('#timebar div').style.width = (left / (G.dur * 1000) * 100) + '%';
   if (left <= 0) endGame();
 }
@@ -282,7 +291,7 @@ function updateHud() {
 function endGame() {
   if (!G || G.over) return;
   G.over = true; clearInterval(G.timer); G.path = []; clearTrail();
-  if (!G.practice) record(G.n, G.solutions, G.found, { src: 'trainer', time: G.dur });
+  if (!unsaved()) record(G.n, G.solutions, G.found, { src: 'trainer', time: G.dur });
   showResults();
 }
 function showResults() {
@@ -295,7 +304,7 @@ function showResults() {
   const r = $('#results'); r.hidden = false;
   r.innerHTML = `<div id="rSticky"><div id="rBoardWrap" class="boardWrap"><div id="rBoard" class="board"></div><svg id="rTrail" class="trail"></svg></div><div id="rCur">&nbsp;</div></div>
     <div class="card"><h2>Results</h2>
-    ${G.practice ? '<p class="chip">🕶 Practice game — nothing was saved to your stats.</p>' : ''}
+    ${unsaved() ? `<p class="chip">${practice ? '🕶 Practice game' : '↻ Replay'} — nothing was saved to your stats.</p>` : ''}
     <p><b>${G.found.size}</b> of ${G.solutions.size} words · <b>${G.score}</b> of ${totalPts} pts (${Math.round(100 * G.score / (totalPts || 1))}%)</p>
     <div class="row"><button id="rAgain">Play again</button><button id="rSame" class="ghost">Replay this board</button></div></div>
     <div class="card"><h2>Missed words (${missed.length}) — most important first</h2>
@@ -306,7 +315,7 @@ function showResults() {
     <div class="card"><h2>Found (${G.found.size})</h2>${[...G.found].sort((a, b) => b.length - a.length).map(w => `<span class="chip good" data-w="${w}">${w}</span> `).join('')}</div>`;
   const rb = $('#rBoard');
   rb.style.gridTemplateColumns = `repeat(${G.n},1fr)`; rb.style.fontSize = sizeFont(G.n);
-  rb.innerHTML = G.tiles.map(t => `<div class="cell">${t === 'qu' ? 'Qu' : t}</div>`).join('');
+  rb.innerHTML = cellsHtml(G.tiles);
   let pinned = null;
   const show = w => {
     const path = w && G.paths.get(w), wr = $('#rBoardWrap').getBoundingClientRect();
@@ -325,8 +334,8 @@ function showResults() {
     e.stopPropagation(); removeReject(b.dataset.rm); b.closest('.chip').remove();
     if (!G.rej.size) { const c = $('#rejCard'); if (c) c.remove(); }
   });
-  $('#rAgain').onclick = () => { $('#results').hidden = true; $('#setup').hidden = false; };
-  $('#rSame').onclick = () => startGame(G.tiles);
+  $('#rAgain').onclick = () => { closeDef(); $('#results').hidden = true; $('#setup').hidden = false; };
+  $('#rSame').onclick = () => startGame(G.tiles, true);
 }
 
 // Path line with a direction arrowhead on every step.
@@ -368,14 +377,16 @@ function drawPath() {
   const cur = $('#current'); cur.className = ''; cur.textContent = G.path.map(i => G.tiles[i]).join('') || ' ';
 }
 function pathWord() { return G.path.map(i => G.tiles[i]).join(''); }
+function clearCurrent() { const cur = $('#current'); cur.className = ''; cur.innerHTML = '&nbsp;'; }
+let feedbackTimer = null;
 function feedback(cls, text) {
   const cur = $('#current'); cur.className = cls; cur.textContent = text;
   if (cls === 'no') { cur.classList.add('shake'); }
-  setTimeout(() => { if (!G.path.length) { cur.className = ''; cur.innerHTML = '&nbsp;'; } }, 700);
+  clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => { if (!G.path.length) clearCurrent(); }, 700);
 }
 let undoTimer = null;
 function offerUndo(w) {
-  if (G.practice) return;
+  if (unsaved()) return;
   const b = $('#undoRej');
   b.textContent = '✕ misswipe — forget “' + w + '”'; b.hidden = false;
   b.onclick = () => { removeReject(w, 1); b.hidden = true; };
@@ -384,7 +395,7 @@ function offerUndo(w) {
 function submit() {
   const w = pathWord();
   if (!w) return;
-  if (w.length < settings.min) { /* ignore accidental taps */ }
+  if (w.length < G.min) clearCurrent();                 // ignore accidental taps
   else if (G.found.has(w)) { sfx('dup'); feedback('no', w + ' (already)'); }
   else if (dict.has(w)) {
     G.found.add(w); G.score += PTS(w.length); updateHud();
@@ -393,7 +404,7 @@ function submit() {
     if (navigator.vibrate) navigator.vibrate(15);
   } else {
     sfx('no'); feedback('no', w);
-    if (w.length >= settings.min) { addReject(w); offerUndo(w); }
+    addReject(w); offerUndo(w);
   }
   G.path = []; clearTrail();
 }
@@ -427,7 +438,7 @@ let comboKind = 'tri';
 const COMBO_KINDS = [['bi', '2-letter'], ['tri', '3-letter'], ['pre', 'Starts with'], ['suf', 'Ends with']];
 function comboStats(kind) {
   const m = new Map(); let S = 0, F = 0;
-  for (const w in stats) {
+  for (const w of trackedWords()) {
     const e = stats[w], L = w.length; S += e[0]; F += e[1];
     const gs = new Set();
     if (kind === 'bi') for (let i = 0; i < L - 1; i++) gs.add(w.substr(i, 2));
@@ -458,14 +469,14 @@ function rejectsView() {
 let learnView = 'words';
 function renderLearn() {
   const el = $('#tab-learn');
-  const fams = groupFamilies();
+  const fams = groupFamilies(), words = trackedWords();
   const tabs = `<div class="tabs2">${[['words', 'Words to learn'], ['families', 'Families'], ['patterns', 'Patterns'], ['combos', 'Letter combos'], ['rejects', 'Rejected']].map(([k, l]) => `<button data-v="${k}" class="${learnView === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   let body = '';
   if (learnView === 'rejects') body = rejectsView();
-  else if (learnView === 'combos' && Object.keys(stats).length) body = combosView();
-  else if (!Object.keys(stats).length) body = '<div class="card muted">Play a game first. Every word on every board counts as an appearance; each one you miss is added here.</div>';
+  else if (learnView === 'combos' && words.length) body = combosView();
+  else if (!words.length) body = '<div class="card muted">Play a game first. Every word on every board counts as an appearance; each one you miss is added here.</div>';
   else if (learnView === 'words') {
-    const rows = Object.keys(stats).map(w => [w, priority(w, fams)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 150);
+    const rows = words.map(w => [w, priority(w, fams)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 150);
     const max = rows.length ? rows[0][1] : 1;
     body = `<div class="card"><p class="muted">Priority = Missed × 100 + Seen × 10 + Length + 15 × related forms (max 10). Three finds in a row marks a word learned and removes it from the list.</p><table>
       <tr><th>Word</th><th>Family</th><th class="n">Len</th><th class="n">Seen</th><th class="n">Missed</th><th class="n">Rel</th><th>Priority</th></tr>
@@ -480,7 +491,7 @@ function renderLearn() {
       ${rows.map(r => `<details><summary><b>${r.root}</b> <span class="fam">— ${r.nm} of ${r.ws.length} weak</span></summary>${r.ws.sort().map(w => { const e = stats[w], rate = e[1] / e[0]; return `<span class="chip ${rate >= .6 ? 'good' : 'bad'}" data-w="${w}">${w} ${e[1]}/${e[0]}</span> `; }).join('')}</details>`).join('') || '<p class="muted">Not enough data yet.</p>'}</div>`;
   } else {
     const byLabel = {}, byLen = {};
-    for (const w in stats) {
+    for (const w of words) {
       const e = stats[w], l = family(w).label || 'base word';
       (byLabel[l] = byLabel[l] || [0, 0])[0] += e[0]; byLabel[l][1] += e[1];
       const L = Math.min(w.length, 9);
@@ -567,6 +578,7 @@ function initTools() {
     try {
       const d = JSON.parse(await e.target.files[0].text());
       stats = d.stats || {}; games = d.games || []; dictEx = d.dictEx || { ban: [], add: [] }; rejects = d.rejects || {}; store.set('rejects', rejects);
+      settings = Object.assign({}, settings, d.settings); store.set('settings', settings); showSettings();
       saveStats(); store.set('games', games); store.set('dict', dictEx); buildDict(); renderDictLists(); alert('Imported.');
     } catch (err) { alert('Import failed: ' + err.message); }
   };
@@ -634,6 +646,7 @@ function initSim() {
 
 // ---------- tabs / setup ----------
 function switchTab(t) {
+  closeDef();
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   $$('main > section').forEach(s => s.hidden = s.id !== 'tab-' + t);
   if (t === 'learn') renderLearn();
@@ -666,8 +679,15 @@ function initProfiles() {
   };
   const pt = $('#practiceToggle');
   const apply = () => { document.body.classList.toggle('practice', practice); pt.checked = practice; };
-  pt.onchange = () => { practice = pt.checked; try { sessionStorage.setItem('bt.practice', practice ? '1' : '0'); } catch (e) { /* ignore */ } apply(); };
+  pt.onchange = () => {
+    practice = pt.checked; try { sessionStorage.setItem('bt.practice', practice ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (practice && G && !G.over) { for (const [w, c] of [...G.rej]) removeReject(w, c); $('#undoRej').hidden = true; }   // take back this game's rejected swipes too
+    apply();
+  };
   apply();
+}
+function showSettings() {
+  $('#optSize').value = settings.size; $('#optTime').value = settings.time; $('#optMin').value = settings.min; $('#optSmart').checked = settings.smart; $('#optSound').checked = settings.sound; $('#optQuality').value = settings.quality;
 }
 function init() {
   buildDict();
@@ -679,7 +699,7 @@ function init() {
   howto.hidden = seen;
   $('#howtoClose').onclick = () => { howto.hidden = true; try { localStorage.setItem('bt.seenHowto', '1'); } catch (e) { /* ignore */ } };
   $('#helpBtn').onclick = () => { switchTab('play'); howto.hidden = !howto.hidden; if (!howto.hidden) howto.scrollIntoView(); };
-  $('#optSize').value = settings.size; $('#optTime').value = settings.time; $('#optMin').value = settings.min; $('#optSmart').checked = settings.smart; $('#optSound').checked = settings.sound; $('#optQuality').value = settings.quality;
+  showSettings();
   document.addEventListener('pointerdown', () => { if (settings.sound && !actx) sfx('init'); }, { once: true });
   $('#btnStart').onclick = () => {
     settings = { size: +$('#optSize').value, time: +$('#optTime').value, min: +$('#optMin').value, smart: $('#optSmart').checked, sound: $('#optSound').checked, quality: $('#optQuality').value };
